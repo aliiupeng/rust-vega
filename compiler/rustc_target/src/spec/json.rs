@@ -12,7 +12,7 @@ use super::{
     TargetKind, TargetOptions, TargetWarnings, TlsModel,
 };
 use crate::json::{Json, ToJson};
-use crate::spec::{AbiMap, LlvmAbi};
+use crate::spec::{AbiMap, LlvmAbi, StdSupport};
 
 impl Target {
     /// Loads a target descriptor from a JSON object.
@@ -28,7 +28,7 @@ impl Target {
             pointer_width: json.target_pointer_width,
             data_layout: json.data_layout,
             arch: json.arch,
-            options: Default::default(),
+            options: TargetOptions { .. },
         };
 
         // FIXME: This doesn't properly validate anything and just ignores the data if it's invalid.
@@ -39,6 +39,8 @@ impl Target {
             base.metadata.tier = metadata.tier.filter(|tier| (1..=3).contains(tier));
             base.metadata.host_tools = metadata.host_tools;
             base.metadata.std = metadata.std;
+            base.metadata.standard_library_support =
+                metadata.standard_library_support.unwrap_or_default();
         }
 
         let alignment_error = |field_name: &str, error: AlignFromBytesError| -> String {
@@ -168,6 +170,7 @@ impl Target {
         forward!(obj_is_bitcode);
         forward_opt!(max_atomic_width);
         forward_opt!(min_atomic_width);
+        forward!(per_cpu_atomic_widths);
         forward!(atomic_cas);
         forward!(panic_strategy);
         forward!(crt_static_allows_dylibs);
@@ -244,7 +247,7 @@ impl Target {
 impl ToJson for Target {
     fn to_json(&self) -> Json {
         let mut d = serde_json::Map::new();
-        let default: TargetOptions = Default::default();
+        let default = TargetOptions { .. };
         let mut target = self.clone();
         target.update_to_cli();
 
@@ -368,6 +371,7 @@ impl ToJson for Target {
         target_option_val!(obj_is_bitcode);
         target_option_val!(min_atomic_width);
         target_option_val!(max_atomic_width);
+        target_option_val!(per_cpu_atomic_widths);
         target_option_val!(atomic_cas);
         target_option_val!(panic_strategy);
         target_option_val!(crt_static_allows_dylibs);
@@ -485,6 +489,7 @@ struct TargetSpecJsonMetadata {
     tier: Option<u64>,
     host_tools: Option<bool>,
     std: Option<bool>,
+    standard_library_support: Option<StdSupport>,
 }
 
 #[derive(serde_derive::Deserialize, schemars::JsonSchema)]
@@ -590,6 +595,7 @@ struct TargetSpecJson {
     obj_is_bitcode: Option<bool>,
     max_atomic_width: Option<u64>,
     min_atomic_width: Option<u64>,
+    per_cpu_atomic_widths: Option<BTreeMap<StaticCow<str>, (u64, u64)>>,
     atomic_cas: Option<bool>,
     panic_strategy: Option<PanicStrategy>,
     crt_static_allows_dylibs: Option<bool>,

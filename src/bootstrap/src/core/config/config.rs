@@ -38,6 +38,7 @@ use crate::core::config::toml::dist::Dist;
 use crate::core::config::toml::gcc::Gcc;
 use crate::core::config::toml::install::Install;
 use crate::core::config::toml::llvm::Llvm;
+use crate::core::config::toml::perf::Perf;
 use crate::core::config::toml::pgo::{Pgo, PgoConfig};
 use crate::core::config::toml::rust::{
     BootstrapOverrideLld, Rust, RustOptimize, check_incompatible_options_for_ci_rustc,
@@ -124,6 +125,9 @@ pub(crate) struct Config {
     pub android_ndk: Option<PathBuf>,
     pub optimized_compiler_builtins: CompilerBuiltins,
     pub record_failed_tests_path: PathBuf,
+    /// Path to an external checkout of rustc-perf, for running custom benchmarks.
+    pub rustc_perf_path: Option<PathBuf>,
+    pub rustc_perf_prepare_jobs: Option<usize>,
 
     pub stdout_is_tty: bool,
     pub stderr_is_tty: bool,
@@ -485,6 +489,7 @@ impl Config {
             target: toml_target,
             dist: toml_dist,
             pgo: toml_pgo,
+            perf: toml_perf,
             profile: _,
             include: _,
         } = toml;
@@ -687,6 +692,9 @@ impl Config {
             cranelift: pgo_cranelift,
             llvm: pgo_llvm,
         } = toml_pgo.unwrap_or_default();
+
+        let Perf { rustc_perf_path: perf_rustc_perf_path, prepare_jobs: perf_prepare_jobs } =
+            toml_perf.unwrap_or_default();
 
         // Backcompat: flags have priority over config
         if flags_rust_profile_use.is_some() || flags_rust_profile_generate.is_some() {
@@ -1523,7 +1531,7 @@ NOTE: Please add `--stage 2` to your command line, or if you're sure you want to
             llvm_version_suffix,
             local_rebuild,
             locked_deps: build_locked_deps.unwrap_or(false),
-            low_priority: build_low_priority.unwrap_or(false),
+            low_priority: build_low_priority.unwrap_or(true),
             mandir: install_mandir.map(PathBuf::from),
             miri_info,
             musl_root: rust_musl_root.map(PathBuf::from),
@@ -1592,6 +1600,8 @@ NOTE: Please add `--stage 2` to your command line, or if you're sure you want to
             rustc_debug_assertions: rust_rustc_debug_assertions.unwrap_or(rust_debug == Some(true)),
             rustc_default_linker: rust_default_linker,
             rustc_error_format: flags_rustc_error_format,
+            rustc_perf_path: perf_rustc_perf_path,
+            rustc_perf_prepare_jobs: perf_prepare_jobs,
             rustdoc_pgo: pgo_rustdoc,
             rustfmt_info,
             sanitizers: build_sanitizers.unwrap_or(false),
@@ -1963,9 +1973,11 @@ NOTE: Please add `--stage 2` to your command line, or if you're sure you want to
             .unwrap_or(
                 if target.contains("fuchsia")
                     || (target.contains("hexagon") && !target.contains("qurt"))
+                    || target.contains("vega")
                 {
-                    // Fuchsia and Hexagon Linux use in-tree llvm-libunwind.
+                    // Fuchsia, Hexagon Linux and Vega OS use in-tree llvm-libunwind.
                     // Hexagon QuRT uses libc_eh from the Hexagon SDK instead.
+                    // Vega OS has no shared libgcc_s for apps.
                     LlvmLibunwind::InTree
                 } else {
                     LlvmLibunwind::No
@@ -2562,7 +2574,7 @@ pub(crate) fn update_submodule<'a>(
             // This syntax isn't accepted by `branch.{branch}`. Strip it.
             let branch = current_branch.stdout();
             let branch = branch.trim();
-            let branch = branch.strip_prefix("heads/").unwrap_or(branch);
+            let branch = branch.trim_prefix("heads/");
             git.arg("-c").arg(format!("branch.{branch}.remote=origin"));
         }
         git.args(["submodule", "update", "--init", "--recursive", "--depth=1"]);

@@ -79,6 +79,9 @@
 //@ revisions: aarch64_unknown_none_softfloat
 //@ [aarch64_unknown_none_softfloat] compile-flags: --target aarch64-unknown-none-softfloat
 //@ [aarch64_unknown_none_softfloat] needs-llvm-components: aarch64
+//@ revisions: aarch64_vega_linux_gnu
+//@ [aarch64_vega_linux_gnu] compile-flags: --target aarch64-vega-linux-gnu
+//@ [aarch64_vega_linux_gnu] needs-llvm-components: aarch64
 //@ revisions: aarch64v8r_unknown_none
 //@ [aarch64v8r_unknown_none] compile-flags: --target aarch64v8r-unknown-none
 //@ [aarch64v8r_unknown_none] needs-llvm-components: aarch64
@@ -112,6 +115,9 @@
 //@ revisions: aarch64_unknown_nuttx
 //@ [aarch64_unknown_nuttx] compile-flags: --target aarch64-unknown-nuttx
 //@ [aarch64_unknown_nuttx] needs-llvm-components: aarch64
+//@ revisions: aarch64_unknown_serenity
+//@ [aarch64_unknown_serenity] compile-flags: --target aarch64-unknown-serenity
+//@ [aarch64_unknown_serenity] needs-llvm-components: aarch64
 //@ revisions: aarch64_unknown_trusty
 //@ [aarch64_unknown_trusty] compile-flags: --target aarch64-unknown-trusty
 //@ [aarch64_unknown_trusty] needs-llvm-components: aarch64
@@ -217,6 +223,9 @@
 //@ revisions: armv7_unknown_trusty
 //@ [armv7_unknown_trusty] compile-flags: --target armv7-unknown-trusty
 //@ [armv7_unknown_trusty] needs-llvm-components: arm
+//@ revisions: armv7_vega_linux_gnueabihf
+//@ [armv7_vega_linux_gnueabihf] compile-flags: --target armv7-vega-linux-gnueabihf
+//@ [armv7_vega_linux_gnueabihf] needs-llvm-components: arm
 //@ revisions: armv7_wrs_vxworks_eabihf
 //@ [armv7_wrs_vxworks_eabihf] compile-flags: --target armv7-wrs-vxworks-eabihf
 //@ [armv7_wrs_vxworks_eabihf] needs-llvm-components: arm
@@ -661,6 +670,9 @@
 //@ revisions: wasm32_unknown_unknown
 //@ [wasm32_unknown_unknown] compile-flags: --target wasm32-unknown-unknown
 //@ [wasm32_unknown_unknown] needs-llvm-components: webassembly
+//@ revisions: wasm32_none_component
+//@ [wasm32_none_component] compile-flags: --target wasm32-none-component
+//@ [wasm32_none_component] needs-llvm-components: webassembly
 //@ revisions: wasm32v1_none
 //@ [wasm32v1_none] compile-flags: --target wasm32v1-none
 //@ [wasm32v1_none] needs-llvm-components: webassembly
@@ -679,6 +691,9 @@
 //@ revisions: wasm32_wali_linux_musl
 //@ [wasm32_wali_linux_musl] compile-flags: --target wasm32-wali-linux-musl
 //@ [wasm32_wali_linux_musl] needs-llvm-components: webassembly
+//@ revisions: wasm64_unknown_emscripten
+//@ [wasm64_unknown_emscripten] compile-flags: --target wasm64-unknown-emscripten
+//@ [wasm64_unknown_emscripten] needs-llvm-components: webassembly
 //@ revisions: wasm64_unknown_unknown
 //@ [wasm64_unknown_unknown] compile-flags: --target wasm64-unknown-unknown
 //@ [wasm64_unknown_unknown] needs-llvm-components: webassembly
@@ -775,15 +790,24 @@
 //@ revisions: x86_64_unknown_none
 //@ [x86_64_unknown_none] compile-flags: --target x86_64-unknown-none
 //@ [x86_64_unknown_none] needs-llvm-components: x86
+//@ revisions: i686_unknown_none
+//@ [i686_unknown_none] compile-flags: --target i686-unknown-none
+//@ [i686_unknown_none] needs-llvm-components: x86
 //@ revisions: x86_64_unknown_openbsd
 //@ [x86_64_unknown_openbsd] compile-flags: --target x86_64-unknown-openbsd
 //@ [x86_64_unknown_openbsd] needs-llvm-components: x86
 //@ revisions: x86_64_unknown_redox
 //@ [x86_64_unknown_redox] compile-flags: --target x86_64-unknown-redox
 //@ [x86_64_unknown_redox] needs-llvm-components: x86
+//@ revisions: x86_64_unknown_serenity
+//@ [x86_64_unknown_serenity] compile-flags: --target x86_64-unknown-serenity
+//@ [x86_64_unknown_serenity] needs-llvm-components: x86
 //@ revisions: x86_64_unknown_trusty
 //@ [x86_64_unknown_trusty] compile-flags: --target x86_64-unknown-trusty
 //@ [x86_64_unknown_trusty] needs-llvm-components: x86
+//@ revisions: x86_64_vega_linux_gnu
+//@ [x86_64_vega_linux_gnu] compile-flags: --target x86_64-vega-linux-gnu
+//@ [x86_64_vega_linux_gnu] needs-llvm-components: x86
 //@ revisions: x86_64_wrs_vxworks
 //@ [x86_64_wrs_vxworks] compile-flags: --target x86_64-wrs-vxworks
 //@ [x86_64_wrs_vxworks] needs-llvm-components: x86

@@ -1,11 +1,12 @@
 //@ignore-target: windows # No pthreads on Windows
 // We use `yield` to test specific interleavings, so disable automatic preemption.
-//@compile-flags: -Zmiri-deterministic-concurrency
+//@compile-flags: -Zmiri-fixed-schedule
+//@run-native
 #![feature(sync_unsafe_cell)]
 
 use std::cell::SyncUnsafeCell;
 use std::mem::MaybeUninit;
-use std::{mem, ptr, thread, time};
+use std::{assert_matches, mem, ptr, thread, time};
 
 #[path = "../../utils/libc.rs"]
 mod libc_utils;
@@ -54,6 +55,8 @@ fn main() {
     {
         test_sem();
     }
+
+    test_sched_yield();
 }
 
 // We want to only use pthread APIs here for easier testing.
@@ -99,6 +102,7 @@ fn test_mutex_libc_init_recursive() {
 fn test_mutex_libc_init_normal() {
     unsafe {
         let mut mutexattr: libc::pthread_mutexattr_t = mem::zeroed();
+        assert_eq!(libc::pthread_mutexattr_init(&mut mutexattr as *mut _), 0);
         assert_eq!(
             libc::pthread_mutexattr_settype(&mut mutexattr as *mut _, 0x12345678),
             libc::EINVAL,
@@ -121,6 +125,7 @@ fn test_mutex_libc_init_normal() {
 fn test_mutex_libc_init_errorcheck() {
     unsafe {
         let mut mutexattr: libc::pthread_mutexattr_t = mem::zeroed();
+        assert_eq!(libc::pthread_mutexattr_init(&mut mutexattr as *mut _), 0);
         assert_eq!(
             libc::pthread_mutexattr_settype(
                 &mut mutexattr as *mut _,
@@ -332,6 +337,13 @@ fn test_condattr() {
 
         #[cfg(not(target_os = "macos"))] // setclock-getclock do not exist on macOS
         {
+            let mut check_clock_id = MaybeUninit::<libc::clockid_t>::uninit();
+            assert_eq!(
+                libc::pthread_condattr_getclock(attr.as_mut_ptr(), check_clock_id.as_mut_ptr()),
+                0
+            );
+            assert_eq!(check_clock_id.assume_init(), libc::CLOCK_REALTIME);
+
             let clock_id = libc::CLOCK_MONOTONIC;
             assert_eq!(libc::pthread_condattr_setclock(attr.as_mut_ptr(), clock_id), 0);
             let mut check_clock_id = MaybeUninit::<libc::clockid_t>::uninit();
@@ -357,17 +369,18 @@ fn test_rwlock() {
         assert_eq!(libc::pthread_rwlock_unlock(rw.get()), 0);
         assert_eq!(libc::pthread_rwlock_tryrdlock(rw.get()), 0);
         assert_eq!(libc::pthread_rwlock_unlock(rw.get()), 0);
-        assert_eq!(libc::pthread_rwlock_trywrlock(rw.get()), libc::EBUSY);
+        // It's EBUSY on Linux, EDEADLK on macOS
+        assert_matches!(libc::pthread_rwlock_trywrlock(rw.get()), libc::EBUSY | libc::EDEADLK);
         assert_eq!(libc::pthread_rwlock_unlock(rw.get()), 0);
 
         assert_eq!(libc::pthread_rwlock_wrlock(rw.get()), 0);
-        assert_eq!(libc::pthread_rwlock_tryrdlock(rw.get()), libc::EBUSY);
-        assert_eq!(libc::pthread_rwlock_trywrlock(rw.get()), libc::EBUSY);
+        assert_matches!(libc::pthread_rwlock_tryrdlock(rw.get()), libc::EBUSY | libc::EDEADLK);
+        assert_matches!(libc::pthread_rwlock_trywrlock(rw.get()), libc::EBUSY | libc::EDEADLK);
         assert_eq!(libc::pthread_rwlock_unlock(rw.get()), 0);
 
         assert_eq!(libc::pthread_rwlock_trywrlock(rw.get()), 0);
-        assert_eq!(libc::pthread_rwlock_tryrdlock(rw.get()), libc::EBUSY);
-        assert_eq!(libc::pthread_rwlock_trywrlock(rw.get()), libc::EBUSY);
+        assert_matches!(libc::pthread_rwlock_tryrdlock(rw.get()), libc::EBUSY | libc::EDEADLK);
+        assert_matches!(libc::pthread_rwlock_trywrlock(rw.get()), libc::EBUSY | libc::EDEADLK);
         assert_eq!(libc::pthread_rwlock_unlock(rw.get()), 0);
 
         assert_eq!(libc::pthread_rwlock_destroy(rw.get()), 0);
@@ -405,4 +418,36 @@ fn test_sem() {
 
         errno_check(libc::sem_destroy(sem.ptr));
     }
+}
+
+fn test_sched_yield() {
+    use libc_utils::errno_check;
+
+    let bomb = AbortOnDrop;
+    unsafe {
+        let data = SyncUnsafeCell::new((libc::PTHREAD_MUTEX_INITIALIZER, false));
+        let ptr = SendPtr { ptr: data.get() };
+
+        let t = thread::spawn(move || {
+            let ptr = ptr;
+            let mutexptr = ptr::addr_of_mut!((*ptr.ptr).0);
+            assert_eq!(libc::pthread_mutex_lock(mutexptr), 0);
+            (*ptr.ptr).1 = true;
+            assert_eq!(libc::pthread_mutex_unlock(mutexptr), 0);
+        });
+
+        // Let `t` go first.
+        errno_check(libc::sched_yield());
+
+        let mutexptr = ptr::addr_of_mut!((*ptr.ptr).0);
+        assert_eq!(libc::pthread_mutex_lock(mutexptr), 0);
+        // Without scheduler control, there is no guarantee that `t` went first.
+        if cfg!(miri) {
+            assert!((*ptr.ptr).1);
+        }
+        assert_eq!(libc::pthread_mutex_unlock(mutexptr), 0);
+
+        t.join().unwrap();
+    }
+    bomb.defuse();
 }

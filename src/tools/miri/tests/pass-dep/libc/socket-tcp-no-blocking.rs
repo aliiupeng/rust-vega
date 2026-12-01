@@ -1,7 +1,8 @@
 //@ignore-target: windows
-//@compile-flags: -Zmiri-disable-isolation
+//@compile-flags: -Zmiri-disable-isolation -Zmiri-fixed-schedule
 //@run-native
 
+// Connecting sockets return incorrect bound address on Windows hosts (leading to a warning).
 //@revisions: windows_host unix_host
 //@[unix_host] ignore-host: windows
 //@[windows_host] only-host: windows
@@ -19,20 +20,18 @@ use libc_utils::*;
 
 const TEST_BYTES: &[u8] = b"these are some test bytes!";
 
-fn main() {
-    test_fcntl_nonblock_opt();
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "solaris",
-        target_os = "illumos"
-    ))]
-    test_sock_nonblock_opt();
-    #[cfg(not(any(target_os = "solaris", target_os = "illumos")))]
-    test_ioctl_fionbio_op();
+fn yield_now() {
+    if cfg!(miri) {
+        // We control the scheduler so we know this is enough.
+        thread::yield_now();
+    } else {
+        // Without scheduler control, we hope that sleeping a bit is enough.
+        thread::sleep(Duration::from_millis(20));
+    }
+}
 
-    test_accept_nonblock();
+fn main() {
+    test_accept_nonblock(|fd, addr, len| unsafe { libc::accept(fd, addr, len).into() });
     #[cfg(any(
         target_os = "linux",
         target_os = "android",
@@ -40,7 +39,18 @@ fn main() {
         target_os = "solaris",
         target_os = "illumos"
     ))]
-    test_accept4_sock_nonblock_opt();
+    test_accept4_sock_nonblock_opt(|fd, addr, len, flags| unsafe {
+        libc::accept4(fd, addr, len, flags).into()
+    });
+    #[cfg(target_os = "linux")]
+    {
+        test_accept_nonblock(|fd, addr, len| unsafe {
+            libc::syscall(libc::SYS_accept4, fd, addr, len, 0 as libc::c_int)
+        });
+        test_accept4_sock_nonblock_opt(|fd, addr, len, flags| unsafe {
+            libc::syscall(libc::SYS_accept4, fd, addr, len, flags)
+        });
+    }
     test_connect_nonblock();
     test_send_recv_nonblock();
     #[cfg(any(
@@ -64,84 +74,14 @@ fn main() {
     test_connect_connecting();
 }
 
-/// Test that setting the O_NONBLOCK flag changes the blocking state of a socket.
-fn test_fcntl_nonblock_opt() {
-    let sockfd =
-        unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
-
-    unsafe {
-        // Change socket to be non-blocking.
-        errno_check(libc::fcntl(sockfd, libc::F_SETFL, libc::O_NONBLOCK));
-    }
-
-    let flags = unsafe { errno_result(libc::fcntl(sockfd, libc::F_GETFL, 0)).unwrap() };
-    // Ensure that socket is really non-blocking.
-    assert_eq!(flags & libc::O_NONBLOCK, libc::O_NONBLOCK);
-
-    unsafe {
-        // Change socket back to be blocking.
-        errno_check(libc::fcntl(sockfd, libc::F_SETFL, 0));
-    }
-
-    let flags = unsafe { errno_result(libc::fcntl(sockfd, libc::F_GETFL, 0)).unwrap() };
-    // Ensure that socket is really blocking.
-    assert_eq!(flags & libc::O_NONBLOCK, 0);
-}
-
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "solaris",
-    target_os = "illumos"
-))]
-/// Test creating a non-blocking socket by using the SOCK_NONBLOCK option
-/// for the `socket` syscall.
-fn test_sock_nonblock_opt() {
-    let sockfd = unsafe {
-        errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0))
-            .unwrap()
-    };
-
-    let flags = unsafe { errno_result(libc::fcntl(sockfd, libc::F_GETFL, 0)).unwrap() };
-    // Ensure that socket is really non-blocking.
-    assert_eq!(flags & libc::O_NONBLOCK, libc::O_NONBLOCK);
-}
-
-#[cfg(not(any(target_os = "solaris", target_os = "illumos")))]
-/// Test changing the blocking state of a socket using the `ioctl(fd, FIONBIO, ...)`
-/// syscall.
-fn test_ioctl_fionbio_op() {
-    let sockfd =
-        unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
-
-    unsafe {
-        // Change socket to be non-blocking.
-        let mut value = 1 as libc::c_int;
-        errno_check(libc::ioctl(sockfd, libc::FIONBIO, &mut value));
-    }
-
-    let flags = unsafe { errno_result(libc::fcntl(sockfd, libc::F_GETFL, 0)).unwrap() };
-    // Ensure that socket is really non-blocking.
-    assert_eq!(flags & libc::O_NONBLOCK, libc::O_NONBLOCK);
-
-    unsafe {
-        // Change socket back to be blocking.
-        let mut value = 0 as libc::c_int;
-        errno_check(libc::ioctl(sockfd, libc::FIONBIO, &mut value));
-    }
-
-    let flags = unsafe { errno_result(libc::fcntl(sockfd, libc::F_GETFL, 0)).unwrap() };
-    // Ensure that socket is really blocking.
-    assert_eq!(flags & libc::O_NONBLOCK, 0);
-}
-
 /// Test that nonblocking TCP server sockets return [`ErrorKind::WouldBlock`] when trying
 /// to accept when no incoming connection exists. This also tests that nonblocking server sockets
 /// are still able to accept incoming connections should they already exist before the `accept` or
 /// `accept4` syscall is called.
-fn test_accept_nonblock() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+fn test_accept_nonblock(
+    accept: fn(libc::c_int, *mut libc::sockaddr, *mut libc::socklen_t) -> libc::c_long,
+) {
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -151,7 +91,7 @@ fn test_accept_nonblock() {
     }
 
     // This should fail as we don't have an incoming connection for this address.
-    let err = net::accept_ipv4(server_sockfd).unwrap_err();
+    let err = net::sockname_ipv4(|storage, len| accept(server_sockfd, storage, len)).unwrap_err();
     // Assert that either EAGAIN or EWOULDBLOCK was returned.
     assert_eq!(err.kind(), ErrorKind::WouldBlock);
 
@@ -159,14 +99,18 @@ fn test_accept_nonblock() {
     let server_thread = thread::spawn(move || {
         // Instantly yield to main thread to ensure that the `connect` syscall
         // was called before we call the `accept` on the server.
-        thread::sleep(Duration::from_millis(10));
+        yield_now();
 
-        net::accept_ipv4(server_sockfd).unwrap();
+        net::sockname_ipv4(|storage, len| accept(server_sockfd, storage, len)).unwrap();
     });
 
     net::connect_ipv4(client_sockfd, addr).unwrap();
 
     server_thread.join().unwrap();
+
+    // test bad FD
+    let err = net::sockname_ipv4(|storage, len| accept(-1, storage, len)).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::EBADF));
 }
 
 #[cfg(any(
@@ -178,17 +122,25 @@ fn test_accept_nonblock() {
 ))]
 /// Test that calling `accept4` with the SOCK_NONBLOCK flag produces
 /// a non-blocking peer socket.
-fn test_accept4_sock_nonblock_opt() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+fn test_accept4_sock_nonblock_opt(
+    accept4: fn(
+        libc::c_int,
+        *mut libc::sockaddr,
+        *mut libc::socklen_t,
+        libc::c_int,
+    ) -> libc::c_long,
+) {
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
     // Spawn the server thread.
     let server_thread = thread::spawn(move || {
-        let (peerfd, _) = net::sockname_ipv4(|storage, len| unsafe {
-            libc::accept4(server_sockfd, storage, len, libc::SOCK_NONBLOCK)
+        let (peerfd, _) = net::sockname_ipv4(|storage, len| {
+            accept4(server_sockfd, storage, len, libc::SOCK_NONBLOCK)
         })
         .unwrap();
+        let peerfd = libc::c_int::try_from(peerfd).unwrap();
 
         let flags = unsafe { errno_result(libc::fcntl(peerfd, libc::F_GETFL, 0)).unwrap() };
 
@@ -212,7 +164,7 @@ fn test_accept4_sock_nonblock_opt() {
 /// Test that connecting to a server socket works when the client
 /// socket is non-blocking before the `connect` call.
 fn test_connect_nonblock() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -227,7 +179,7 @@ fn test_connect_nonblock() {
     });
 
     // Yield to server thread to ensure that it's currently accepting.
-    thread::sleep(Duration::from_millis(10));
+    yield_now();
 
     let Err(err) = net::connect_ipv4(client_sockfd, addr) else {
         // The connection could be established immediately. We don't
@@ -256,7 +208,7 @@ fn test_connect_nonblock() {
             }
             Err(err) if err.kind() == ErrorKind::NotConnected => {
                 // The client is still connecting.
-                thread::sleep(Duration::from_millis(10));
+                yield_now();
             }
             Err(err) => panic!("unexpected error whilst ensuring connection: {err}"),
         }
@@ -267,7 +219,7 @@ fn test_connect_nonblock() {
 
 /// Test sending bytes into and receiving bytes from a connected stream without blocking.
 fn test_send_recv_nonblock() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -278,7 +230,7 @@ fn test_send_recv_nonblock() {
         // reads/writes.
 
         // Yield back to client so that it starts receiving before we start sending.
-        thread::sleep(Duration::from_millis(10));
+        yield_now();
 
         unsafe {
             libc_utils::write_all_generic(
@@ -384,7 +336,7 @@ fn test_send_recv_nonblock() {
 /// Instead of using non-blocking sockets, we test whether it works with blocking sockets
 /// when passing the `libc::MSG_DONTWAIT` flag to the send and receive calls.
 fn test_send_recv_dontwait() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -394,7 +346,7 @@ fn test_send_recv_dontwait() {
         // Similar to above we use blocking operations on the server side.
 
         // Yield back to client so that it starts receiving before we start sending.
-        thread::sleep(Duration::from_millis(10));
+        yield_now();
 
         unsafe {
             libc_utils::write_all_generic(
@@ -491,7 +443,7 @@ fn test_send_recv_dontwait() {
 
 /// Test writing bytes into and reading bytes from a connected stream without blocking.
 fn test_write_read_nonblock() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -501,7 +453,7 @@ fn test_write_read_nonblock() {
         // Similar to above we use blocking operations on the server side.
 
         // Yield back to client so that it starts receiving before we start sending.
-        thread::sleep(Duration::from_millis(10));
+        yield_now();
 
         libc_utils::write_all(peerfd, TEST_BYTES).unwrap();
 
@@ -579,7 +531,7 @@ fn test_write_read_nonblock() {
 /// Test that Miri's internal temporary read buffer gets correctly deallocated when the
 /// vectored read produces an error due to the socket read buffer being empty.
 fn test_readv_nonblock_err() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -616,7 +568,7 @@ fn test_readv_nonblock_err() {
 /// Test that Miri's internal temporary write buffer gets correctly deallocated when the
 /// vectored write produces an error due to the socket write buffer being full.
 fn test_writev_nonblock_err() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -712,7 +664,7 @@ fn test_getsockname_ipv4_connect_nonblock() {
 /// for a non-blocking IPv4 socket whose connection has been successfully
 /// established before calling the syscall.
 fn test_getpeername_ipv4_nonblock() {
-    let (server_sockfd, addr) = net::make_listener_ipv4().unwrap();
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
     let client_sockfd =
         unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
 
@@ -727,7 +679,7 @@ fn test_getpeername_ipv4_nonblock() {
     });
 
     // Yield to server thread to ensure that it's currently accepting.
-    thread::sleep(Duration::from_millis(10));
+    yield_now();
 
     let Err(err) = net::connect_ipv4(client_sockfd, addr) else {
         // The connection could be established immediately. We don't
@@ -753,7 +705,7 @@ fn test_getpeername_ipv4_nonblock() {
             }
             Err(err) if err.kind() == ErrorKind::NotConnected => {
                 // Connection is not yet established; wait and retry later.
-                thread::sleep(Duration::from_millis(10))
+                yield_now();
             }
             Err(err) => {
                 panic!("error whilst getting peername: {err}")
@@ -894,7 +846,7 @@ fn test_connect_connecting() {
     assert_eq!(so_error, 0);
 
     // Create a socket which listens on `addr`.
-    let (_, addr) = net::make_listener_ipv4().unwrap();
+    let (_, addr) = net::make_tcp_listener_ipv4().unwrap();
 
     let err = net::connect_ipv4(client_sockfd, addr).unwrap_err();
     // The standard library doesn't provide an error kind for EALREADY;
